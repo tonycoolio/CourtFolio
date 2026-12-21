@@ -12,11 +12,17 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - Pay court fees by card when they book (Stripe Checkout, which supports Apple Pay); get refunded automatically when they cancel
 - Get a reminder notification on their phone before each booking (off, 15 min, 30 min, 1 hour, 2 hours or 1 day before; chosen on the Account screen)
 
+**Players, clubs and admins**
+- A player has one account and can belong to any number of clubs, with a separate membership at each.
+- Each membership has a tier. To start with there are two: **peak** members can book any slot; **off-peak** members can only book outside the club's peak hours. The server enforces this, not just the app.
+- Club admins are members of their club too. A club can have several admins, any admin can make another member an admin, and a club always keeps at least one: the database refuses to remove or demote the last one.
+
 **Club admins**
 - Create a club and share its join code (or rotate it)
 - Add, close and delete courts
 - Set booking rules: opening hours, booking length (30–120 min), how far ahead members can book, max upcoming bookings per member, cancellation cutoff, and whether new members need approval
-- Approve or decline new members; promote admins; suspend or remove members
+- Approve or decline new members, choosing peak or off-peak when approving; change a member's tier; promote admins; suspend or remove members
+- Set peak hours, e.g. Mon–Fri 17:00–21:00 and Sat–Sun 08:00–13:00. With none set, everyone can book any time.
 - Block a slot (maintenance, coaching, events) and cancel any booking
 - Charge court fees: connect the club's own Stripe account, set a price per court (or leave courts free), and see payments and payouts in the Stripe dashboard
 
@@ -110,6 +116,7 @@ For App Store review, provide a demo login (a member account in a test club) and
 ## Ideas for next steps
 - Server-sent push notifications (Expo push service + a scheduled Supabase function) for member approvals, and to update reminders immediately when an admin cancels a booking
 - Recurring bookings / leagues and coaching blocks spanning several slots
-- Peak/off-peak pricing and guest fees
+- Different prices per tier or for peak hours, and guest fees
+- More tiers (e.g. junior, coaching) and club-defined tier names
 - Sign in with Apple (required by Apple if you add other social logins)
 - Waitlist for full slots; peak/off-peak rules

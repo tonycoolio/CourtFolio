@@ -28,7 +28,7 @@ export default function Clubs() {
   const load = useCallback(async () => {
     const { data, error } = await supabase
       .from('club_members')
-      .select('club_id, user_id, role, status, created_at, clubs(id, name)')
+      .select('club_id, user_id, role, status, tier, created_at, clubs(id, name)')
       .eq('user_id', session!.user.id)
       .order('created_at');
     if (error) notify('Could not load your clubs', errorMessage(error));
@@ -91,6 +91,7 @@ export default function Clubs() {
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 18, fontWeight: '700', color: colors.text }}>{r.clubs.name}</Text>
                 <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+                  {r.status === 'active' && <Badge label={r.tier === 'off_peak' ? 'Off-peak member' : 'Peak member'} tone={r.tier === 'off_peak' ? 'warn' : 'neutral'} />}
                   {r.role === 'admin' && <Badge label="Admin" tone="good" />}
                   {r.status === 'pending' && <Badge label="Awaiting approval" tone="warn" />}
                   {r.status === 'suspended' && <Badge label="Suspended" />}

@@ -43,8 +43,9 @@ Docs: https://docs.expo.dev/eas/index.md
 ## CourtFolio project notes
 
 - Backend is Supabase. Schema, RLS policies and all booking-write functions live in `supabase/migrations/`. Clients never insert/update `bookings` directly; they call RPCs (`book_court`, `cancel_booking`, `block_court`, ...), which enforce club rules.
-- Booking rules exist twice: server-side in `book_court()` (authoritative) and client-side in `src/lib/time.ts` `generateSlots()` (display). Change both together.
-- Run `npm run typecheck`, `npm test` and `npm run test:db` before declaring work done. Add database behaviour tests to `supabase/tests/20_booking_rules.sql`.
+- Booking rules exist twice: server-side in `book_court()` (authoritative) and client-side in `src/lib/time.ts` `generateSlots()` (display). Change both together. Peak hours likewise: `is_peak_slot()` in SQL and `isPeakSlot()` in `time.ts`.
+- `book_court()` has been redefined by several migrations; the newest migration that defines it is the live version. Copy that one when changing it.
+- Run `npm run typecheck`, `npm test` and `npm run test:db` before declaring work done. Database behaviour tests live in `supabase/tests/` (`20_booking_rules.sql`, `30_court_fees.sql`, `40_membership_tiers.sql`); each later file creates its own club.
 - Platform-specific code uses `.native.ts` files (Metro picks them on iOS/Android): `src/lib/notifications.ts` is the web no-op, `notifications.native.ts` the real one. Keep their exports in step, and never import `expo-notifications` outside the `.native` file: parts of it throw on web.
 - Payments: Stripe code lives only in `supabase/functions/` (Deno, typecheck with `cd supabase/functions && npx deno check payments/index.ts stripe-webhook/index.ts`). Logic is in `_shared/payments-core.ts`, which has no imports so vitest can test it; keep it that way. Booking payment state changes happen in SQL functions (`mark_booking_paid`, `expire_booking_hold`, `mark_booking_refunded`), callable only by the service role. Payment DB tests are in `supabase/tests/30_court_fees.sql`.
 - A booking holds its slot while `status` is `confirmed` or `pending_payment` (exclusion constraint). Treat `pending_payment` rows whose `hold_expires_at` has passed as free everywhere.

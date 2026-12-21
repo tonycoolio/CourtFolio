@@ -1,5 +1,7 @@
 export type Role = 'admin' | 'member';
 export type MemberStatus = 'pending' | 'active' | 'suspended';
+/** Peak members can book any slot; off-peak members only slots outside the club's peak hours. */
+export type MemberTier = 'peak' | 'off_peak';
 
 export type Club = {
   id: string;
@@ -27,6 +29,7 @@ export type Membership = {
   user_id: string;
   role: Role;
   status: MemberStatus;
+  tier: MemberTier;
   created_at: string;
 };
 

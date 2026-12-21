@@ -8,7 +8,10 @@ export type ClubHours = {
   slot_minutes: number;
 };
 
-export type Slot = { start: Date; end: Date; label: string };
+/** A window of peak hours; days are ISO weekdays (1 = Monday ... 7 = Sunday). */
+export type PeakPeriod = { days: number[]; start_time: string; end_time: string };
+
+export type Slot = { start: Date; end: Date; label: string; peak: boolean };
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 function partsFormatter(tz: string) {
@@ -89,8 +92,39 @@ function toMinutes(hm: string) {
   return h * 60 + m;
 }
 
+/** ISO weekday (1 = Monday ... 7 = Sunday) of a YYYY-MM-DD date. */
+export function isoWeekday(ymd: string): number {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay() || 7;
+}
+
+/**
+ * Whether a slot (club wall-clock times on one day) overlaps the club's peak hours.
+ * Mirrors is_peak_slot() in the database, which enforces it.
+ */
+export function isPeakSlot(ymd: string, startHm: string, endHm: string, periods: PeakPeriod[]): boolean {
+  const day = isoWeekday(ymd);
+  const start = toMinutes(startHm);
+  const end = toMinutes(endHm);
+  return periods.some((p) => p.days.includes(day) && toMinutes(p.start_time) < end && toMinutes(p.end_time) > start);
+}
+
+/** Short description like "Mon–Fri 17:00–21:00". */
+export function describePeakPeriod(p: PeakPeriod): string {
+  const names = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const days = [...p.days].sort((a, b) => a - b);
+  const runs: string[] = [];
+  for (let i = 0; i < days.length; i++) {
+    let j = i;
+    while (j + 1 < days.length && days[j + 1] === days[j] + 1) j++;
+    runs.push(j - i >= 2 ? `${names[days[i]]}–${names[days[j]]}` : days.slice(i, j + 1).map((d) => names[d]).join(', '));
+    i = j;
+  }
+  return `${runs.join(', ')} ${p.start_time.slice(0, 5)}–${p.end_time.slice(0, 5)}`;
+}
+
 /** Bookable slots for one club day, mirroring the rules enforced by book_court(). */
-export function generateSlots(ymd: string, club: ClubHours): Slot[] {
+export function generateSlots(ymd: string, club: ClubHours, peakPeriods: PeakPeriod[] = []): Slot[] {
   const open = toMinutes(club.open_time);
   const close = toMinutes(club.close_time);
   const slots: Slot[] = [];
@@ -98,7 +132,8 @@ export function generateSlots(ymd: string, club: ClubHours): Slot[] {
     const label = `${pad(Math.floor(t / 60))}:${pad(t % 60)}`;
     const start = zonedToUtc(ymd, label, club.timezone);
     const end = new Date(start.getTime() + club.slot_minutes * 60000);
-    slots.push({ start, end, label });
+    const endLabel = `${pad(Math.floor((t + club.slot_minutes) / 60))}:${pad((t + club.slot_minutes) % 60)}`;
+    slots.push({ start, end, label, peak: isPeakSlot(ymd, label, endLabel, peakPeriods) });
   }
   return slots;
 }

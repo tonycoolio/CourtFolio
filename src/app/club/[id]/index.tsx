@@ -8,8 +8,8 @@ import { formatPrice } from '../../../lib/money';
 import { issueRefund, payForBooking, refreshAfterPayment } from '../../../lib/payments';
 import { syncReminders } from '../../../lib/reminders';
 import { errorMessage, supabase } from '../../../lib/supabase';
-import { addDays, dayLabel, dayRange, generateSlots, overlaps, timeInZone, ymdInZone, type Slot } from '../../../lib/time';
-import type { Booking, Club, Court, Role } from '../../../lib/types';
+import { addDays, dayLabel, dayRange, describePeakPeriod, generateSlots, overlaps, timeInZone, ymdInZone, type PeakPeriod, type Slot } from '../../../lib/time';
+import type { Booking, Club, Court, MemberTier, Role } from '../../../lib/types';
 
 const CELL_W = 112;
 const TIME_W = 62;
@@ -20,6 +20,8 @@ export default function Schedule() {
   const me = session!.user.id;
   const [club, setClub] = useState<Club | null>(null);
   const [role, setRole] = useState<Role>('member');
+  const [tier, setTier] = useState<MemberTier>('peak');
+  const [peakPeriods, setPeakPeriods] = useState<PeakPeriod[]>([]);
   const [courts, setCourts] = useState<Court[]>([]);
   const [day, setDay] = useState<string | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
@@ -27,14 +29,17 @@ export default function Schedule() {
   const [now, setNow] = useState(() => new Date());
 
   const loadClub = useCallback(async () => {
-    const [c, m, ct] = await Promise.all([
+    const [c, m, ct, pk] = await Promise.all([
       supabase.from('clubs').select('*').eq('id', id).single(),
-      supabase.from('club_members').select('role').eq('club_id', id).eq('user_id', me).single(),
+      supabase.from('club_members').select('role, tier').eq('club_id', id).eq('user_id', me).single(),
       supabase.from('courts').select('*').eq('club_id', id).eq('is_active', true).order('sort_order').order('name'),
+      supabase.from('club_peak_periods').select('days, start_time, end_time').eq('club_id', id).order('created_at'),
     ]);
     if (c.error) return notify('Could not load club', errorMessage(c.error));
     setClub(c.data as Club);
     setRole((m.data?.role as Role) ?? 'member');
+    setTier((m.data?.tier as MemberTier) ?? 'peak');
+    setPeakPeriods((pk.data as PeakPeriod[]) ?? []);
     setCourts((ct.data as Court[]) ?? []);
     setDay((d) => d ?? ymdInZone(new Date(), (c.data as Club).timezone));
   }, [id, me]);
@@ -88,10 +93,13 @@ export default function Schedule() {
     return Array.from({ length: club.max_advance_days + 1 }, (_, i) => addDays(today, i));
   }, [club]);
 
-  const slots = useMemo(() => (club && day ? generateSlots(day, club) : []), [club, day]);
+  const slots = useMemo(() => (club && day ? generateSlots(day, club, peakPeriods) : []), [club, day, peakPeriods]);
 
   if (!club || !day) return <Loading />;
   const isAdmin = role === 'admin';
+  // Off-peak members can't book peak slots (enforced by book_court; shown here).
+  const lockedForMe = (slot: Slot) => tier === 'off_peak' && slot.peak;
+  const peakSummary = peakPeriods.map(describePeakPeriod).join('; ');
 
   function bookingAt(court: Court, slot: Slot) {
     return bookings.find((b) => b.court_id === court.id
@@ -156,6 +164,9 @@ export default function Schedule() {
     const past = slot.end <= now;
     if (!b) {
       if (past || slot.start < now) return;
+      if (lockedForMe(slot)) {
+        return notify('Peak time', `This slot is in peak hours (${peakSummary}), which are for peak members. Ask a club admin about changing your membership.`);
+      }
       if (isAdmin) {
         const bookLabel = court.price_cents > 0 ? `Book for me (${price(court)})` : 'Book for me';
         const pick = await choose('Free slot', describe(court, slot), [bookLabel, 'Block this slot']);
@@ -238,26 +249,30 @@ export default function Schedule() {
               </View>
               {slots.map((slot) => (
                 <View key={slot.label} style={s.row}>
-                  <Text style={[s.time, { width: TIME_W }]}>{slot.label}</Text>
+                  <View style={{ width: TIME_W }}>
+                    <Text style={s.time}>{slot.label}</Text>
+                    {slot.peak && <Text style={s.peakTag}>Peak</Text>}
+                  </View>
                   {courts.map((court) => {
                     const b = bookingAt(court, slot);
                     const past = slot.start < now;
                     const mine = b?.user_id === me && b.kind === 'member';
                     const unpaid = mine && b?.status === 'pending_payment';
                     const bg = !b ? colors.card : b.kind === 'block' ? colors.blocked : unpaid ? colors.unpaid : mine ? colors.mine : colors.taken;
-                    const text = !b ? (past ? '' : court.price_cents > 0 ? price(court) : 'Book')
+                    const locked = !b && !past && lockedForMe(slot);
+                    const text = !b ? (past ? '' : locked ? 'Peak only' : court.price_cents > 0 ? price(court) : 'Book')
                       : b.kind === 'block' ? (b.note || 'Blocked') : unpaid ? 'Pay' : mine ? 'You' : (b.profiles?.full_name || 'Booked');
                     return (
                       <Pressable
                         key={court.id}
                         onPress={() => onCell(court, slot)}
-                        accessibilityLabel={`${court.name} ${slot.label}: ${b ? text : past ? 'past' : 'free'}`}
+                        accessibilityLabel={`${court.name} ${slot.label}: ${b ? text : past ? 'past' : locked ? 'peak only' : 'free'}`}
                         style={({ pressed }) => [
-                          s.cell, { width: CELL_W - 6, backgroundColor: bg },
-                          !b && !past && s.cellFree, past && { opacity: 0.45 }, pressed && { opacity: 0.7 },
+                          s.cell, { width: CELL_W - 6, backgroundColor: locked ? colors.bg : bg },
+                          !b && !past && !locked && s.cellFree, locked && s.cellLocked, past && { opacity: 0.45 }, pressed && { opacity: 0.7 },
                         ]}
                       >
-                        <Text numberOfLines={1} style={[s.cellText, mine && !unpaid && { color: '#fff' }, !b && { color: colors.primary }]}>{text}</Text>
+                        <Text numberOfLines={1} style={[s.cellText, mine && !unpaid && { color: '#fff' }, !b && { color: locked ? colors.muted : colors.primary }]}>{text}</Text>
                       </Pressable>
                     );
                   })}
@@ -269,6 +284,11 @@ export default function Schedule() {
             <Muted>
               {club.slot_minutes}-minute slots · up to {club.max_active_bookings} upcoming booking{club.max_active_bookings === 1 ? '' : 's'} · cancel at least {club.cancel_cutoff_minutes} min before
             </Muted>
+            {peakPeriods.length > 0 && (
+              <Muted>
+                Peak hours: {peakSummary}.{tier === 'off_peak' ? ' As an off-peak member you can book any time outside these.' : ''}
+              </Muted>
+            )}
           </View>
         </ScrollView>
       )}
@@ -293,6 +313,8 @@ const s = StyleSheet.create({
   courtName: { fontWeight: '700', color: colors.text, fontSize: 14 },
   courtSurface: { fontSize: 11, color: colors.muted },
   time: { fontSize: 13, color: colors.muted, fontVariant: ['tabular-nums'] },
+  peakTag: { fontSize: 10, fontWeight: '700', color: colors.peak, textTransform: 'uppercase', letterSpacing: 0.5 },
+  cellLocked: { borderWidth: 1, borderColor: colors.border, borderStyle: 'dashed' },
   cell: {
     height: 44, margin: 3, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
   },

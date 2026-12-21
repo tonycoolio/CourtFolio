@@ -7,13 +7,18 @@ import { choose, confirm, notify } from '../../../lib/dialogs';
 import { errorMessage, supabase } from '../../../lib/supabase';
 import { formatPrice, parsePrice, priceInputValue } from '../../../lib/money';
 import { callPayments, openStripePage } from '../../../lib/payments';
-import type { Club, Court, Membership, PaymentAccountStatus } from '../../../lib/types';
+import { describePeakPeriod, type PeakPeriod } from '../../../lib/time';
+import type { Club, Court, Membership, MemberTier, PaymentAccountStatus } from '../../../lib/types';
 
 type MemberRow = Membership & { profiles: { full_name: string; email: string | null } | null };
 
 const SLOT_CHOICES = [30, 45, 60, 90, 120];
 const CURRENCIES = ['gbp', 'eur', 'usd', 'aud', 'cad', 'nzd'];
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const TIER_LABEL: Record<MemberTier, string> = { peak: 'Peak', off_peak: 'Off-peak' };
+
+type PeakRow = PeakPeriod & { id: string };
 
 export default function Admin() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -27,14 +32,17 @@ export default function Admin() {
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [account, setAccount] = useState<PaymentAccountStatus | null>(null);
   const [stripeBusy, setStripeBusy] = useState(false);
+  const [peakRows, setPeakRows] = useState<PeakRow[]>([]);
+  const [newPeak, setNewPeak] = useState({ days: [1, 2, 3, 4, 5], start: '17:00', end: '21:00' });
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    const [c, ct, m, pa] = await Promise.all([
+    const [c, ct, m, pa, pk] = await Promise.all([
       supabase.from('clubs').select('*').eq('id', id).single(),
       supabase.from('courts').select('*').eq('club_id', id).order('sort_order').order('name'),
       supabase.from('club_members').select('*, profiles(full_name, email)').eq('club_id', id).order('created_at'),
       supabase.from('club_payment_accounts').select('club_id, charges_enabled, details_submitted').eq('club_id', id).maybeSingle(),
+      supabase.from('club_peak_periods').select('id, days, start_time, end_time').eq('club_id', id).order('created_at'),
     ]);
     if (c.error) return notify('Could not load club', errorMessage(c.error));
     const cl = c.data as Club;
@@ -54,6 +62,7 @@ export default function Admin() {
     setPrices(Object.fromEntries(courtRows.map((x) => [x.id, priceInputValue(x.price_cents, cl.currency)])));
     setMembers((m.data as MemberRow[]) ?? []);
     setAccount((pa.data as PaymentAccountStatus | null) ?? null);
+    setPeakRows((pk.data as PeakRow[]) ?? []);
     return pa.data as PaymentAccountStatus | null;
   }, [id]);
 
@@ -192,15 +201,48 @@ export default function Admin() {
   }
 
   async function memberAction(m: MemberRow) {
+    const otherTier: MemberTier = m.tier === 'peak' ? 'off_peak' : 'peak';
     const options = [
-      m.role === 'admin' ? 'Make regular member' : 'Make admin',
+      `Make ${TIER_LABEL[otherTier].toLowerCase()} member`,
+      m.role === 'admin' ? 'Remove admin rights' : 'Make admin',
       m.status === 'suspended' ? 'Reactivate' : 'Suspend',
       'Remove from club',
     ];
-    const pick = await choose(m.profiles?.full_name || 'Member', m.profiles?.email ?? '', options);
-    if (pick === 0) updateMember(m, { role: m.role === 'admin' ? 'member' : 'admin' });
-    if (pick === 1) updateMember(m, { status: m.status === 'suspended' ? 'active' : 'suspended' });
-    if (pick === 2) removeMember(m);
+    const details = `${TIER_LABEL[m.tier]} member${m.role === 'admin' ? ', admin' : ''}${m.profiles?.email ? `\n${m.profiles.email}` : ''}`;
+    const pick = await choose(m.profiles?.full_name || 'Member', details, options);
+    if (pick === 0) updateMember(m, { tier: otherTier });
+    if (pick === 1) updateMember(m, { role: m.role === 'admin' ? 'member' : 'admin' });
+    if (pick === 2) updateMember(m, { status: m.status === 'suspended' ? 'active' : 'suspended' });
+    if (pick === 3) removeMember(m);
+  }
+
+  async function approve(m: MemberRow) {
+    const pick = await choose(`Approve ${m.profiles?.full_name || 'member'}`, 'Which membership do they have?', ['Peak member', 'Off-peak member']);
+    if (pick === 0) updateMember(m, { status: 'active', tier: 'peak' });
+    if (pick === 1) updateMember(m, { status: 'active', tier: 'off_peak' });
+  }
+
+  function toggleDay(day: number) {
+    setNewPeak((p) => ({ ...p, days: p.days.includes(day) ? p.days.filter((d) => d !== day) : [...p.days, day].sort() }));
+  }
+
+  async function addPeak() {
+    if (newPeak.days.length === 0) return notify('Pick at least one day');
+    if (!HM.test(newPeak.start) || !HM.test(newPeak.end) || newPeak.start >= newPeak.end) {
+      return notify('Check the times', 'Use 24-hour times like 17:00 and 21:00, with the start before the end.');
+    }
+    const { error } = await supabase.from('club_peak_periods').insert({
+      club_id: club!.id, days: newPeak.days, start_time: newPeak.start, end_time: newPeak.end,
+    });
+    if (error) return notify('Could not add peak hours', errorMessage(error));
+    load();
+  }
+
+  async function removePeak(p: PeakRow) {
+    if (!(await confirm('Remove peak hours?', `${describePeakPeriod(p)} will no longer be peak time.`, 'Remove', true))) return;
+    const { error } = await supabase.from('club_peak_periods').delete().eq('id', p.id);
+    if (error) notify('Could not remove peak hours', errorMessage(error));
+    load();
   }
 
   const pending = members.filter((m) => m.status === 'pending');
@@ -231,7 +273,7 @@ export default function Admin() {
                 <Text style={{ fontWeight: '600', color: colors.text }}>{m.profiles?.full_name || 'Unnamed'}</Text>
                 <Muted>{m.profiles?.email ?? ''}</Muted>
               </View>
-              <Button small title="Approve" onPress={() => updateMember(m, { status: 'active' })} />
+              <Button small title="Approve" onPress={() => approve(m)} />
               <View style={{ width: 6 }} />
               <Button small variant="danger" title="Decline" onPress={() => removeMember(m)} />
             </View>
@@ -332,7 +374,39 @@ export default function Admin() {
       </Card>
 
       <Card>
+        <Subtitle>Peak hours</Subtitle>
+        <Muted>
+          Peak members can book any time. Off-peak members can only book slots outside these hours.
+          {peakRows.length === 0 ? ' With no peak hours set, everyone can book any time.' : ''}
+        </Muted>
+        <View style={{ height: 8 }} />
+        {peakRows.map((p) => (
+          <View key={p.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 4 }}>
+            <Text style={{ flex: 1, fontWeight: '600', color: colors.text }}>{describePeakPeriod(p)}</Text>
+            <Button small variant="ghost" title="Remove" onPress={() => removePeak(p)} />
+          </View>
+        ))}
+        <View style={{ height: 8 }} />
+        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, marginBottom: 6 }}>Add peak hours</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+          {DAY_NAMES.map((name, i) => (
+            <Chip key={name} label={name} selected={newPeak.days.includes(i + 1)} onPress={() => toggleDay(i + 1)} />
+          ))}
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}><Field label="From (24h)" value={newPeak.start} onChangeText={(start) => setNewPeak((p) => ({ ...p, start }))} placeholder="17:00" /></View>
+          <View style={{ flex: 1 }}><Field label="To (24h)" value={newPeak.end} onChangeText={(end) => setNewPeak((p) => ({ ...p, end }))} placeholder="21:00" /></View>
+        </View>
+        <Button title="Add peak hours" variant="secondary" onPress={addPeak} />
+      </Card>
+
+      <Card>
         <Subtitle>Members ({others.length})</Subtitle>
+        <Muted>
+          {others.filter((m) => m.tier === 'peak').length} peak · {others.filter((m) => m.tier === 'off_peak').length} off-peak · {others.filter((m) => m.role === 'admin').length} admin{others.filter((m) => m.role === 'admin').length === 1 ? '' : 's'}.
+          A club always keeps at least one admin, so make someone else an admin before stepping down.
+        </Muted>
+        <View style={{ height: 6 }} />
         {others.map((m) => (
           <View key={m.user_id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}>
             <View style={{ flex: 1 }}>
@@ -340,6 +414,7 @@ export default function Admin() {
                 {m.profiles?.full_name || 'Unnamed'}{m.user_id === me ? ' (you)' : ''}
               </Text>
               <View style={{ flexDirection: 'row', gap: 6, marginTop: 2 }}>
+                <Badge label={TIER_LABEL[m.tier]} tone={m.tier === 'peak' ? 'neutral' : 'warn'} />
                 {m.role === 'admin' && <Badge label="Admin" tone="good" />}
                 {m.status === 'suspended' && <Badge label="Suspended" tone="warn" />}
               </View>
