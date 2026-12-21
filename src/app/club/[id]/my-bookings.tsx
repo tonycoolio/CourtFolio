@@ -4,6 +4,7 @@ import { Text, View } from 'react-native';
 import { Button, Card, colors, Loading, Muted, Screen, Title } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { confirm, notify } from '../../../lib/dialogs';
+import { syncReminders } from '../../../lib/reminders';
 import { errorMessage, supabase } from '../../../lib/supabase';
 import { dayLabel, timeInZone, ymdInZone } from '../../../lib/time';
 import type { Booking, Club } from '../../../lib/types';
@@ -15,6 +16,7 @@ export default function MyBookings() {
   const { session } = useAuth();
   const [club, setClub] = useState<Club | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [now, setNow] = useState(0);
 
   const load = useCallback(async () => {
     const [c, b] = await Promise.all([
@@ -26,6 +28,7 @@ export default function MyBookings() {
     if (c.error || b.error) notify('Could not load bookings', errorMessage(c.error ?? b.error));
     setClub(c.data as Club);
     setRows((b.data as Row[]) ?? []);
+    setNow(Date.now());
   }, [id, session]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
@@ -36,6 +39,7 @@ export default function MyBookings() {
     if (!(await confirm('Cancel booking?', `${b.courts.name}, ${when(b)}`, 'Cancel booking', true))) return;
     const { error } = await supabase.rpc('cancel_booking', { p_booking: b.id });
     if (error) notify('Could not cancel', errorMessage(error));
+    else syncReminders(session!.user.id);
     load();
   }
 
@@ -54,14 +58,14 @@ export default function MyBookings() {
       <View style={{ height: 14 }} />
       {rows.length === 0 && <Muted>No upcoming bookings.</Muted>}
       {rows.map((b) => {
-        const locked = new Date(b.starts_at).getTime() - club.cancel_cutoff_minutes * 60000 < Date.now();
+        const locked = new Date(b.starts_at).getTime() - club.cancel_cutoff_minutes * 60000 < now;
         return (
           <Card key={b.id} style={{ flexDirection: 'row', alignItems: 'center' }}>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 17, fontWeight: '700', color: colors.text }}>{b.courts.name}</Text>
               <Muted>{when(b)}</Muted>
             </View>
-            {locked ? <Muted>Can't cancel</Muted> : <Button small variant="danger" title="Cancel" onPress={() => cancel(b)} />}
+            {locked ? <Muted>Can’t cancel</Muted> : <Button small variant="danger" title="Cancel" onPress={() => cancel(b)} />}
           </Card>
         );
       })}

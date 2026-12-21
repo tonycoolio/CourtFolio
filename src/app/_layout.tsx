@@ -4,9 +4,11 @@ import { Text, View } from 'react-native';
 import { colors, Loading, styles } from '../components/ui';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { isConfigured } from '../lib/supabase';
+import { useReminders } from '../lib/useReminders';
 
 function RootStack() {
   const { session, loading } = useAuth();
+  useReminders();
   if (!isConfigured) {
     return (
       <View style={styles.center}>

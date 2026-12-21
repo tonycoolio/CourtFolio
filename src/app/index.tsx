@@ -77,7 +77,7 @@ export default function Clubs() {
         }}
       />
       <Title>Your clubs</Title>
-      {rows.length === 0 && <Muted>You're not in any clubs yet. Ask your club for its join code, or set up your club below.</Muted>}
+      {rows.length === 0 && <Muted>You’re not in any clubs yet. Ask your club for its join code, or set up your club below.</Muted>}
       <View style={{ height: 12 }} />
       {rows.map((r) => {
         const active = r.status === 'active';
@@ -111,7 +111,7 @@ export default function Clubs() {
       {showCreate ? (
         <Card>
           <Subtitle>Set up a new club</Subtitle>
-          <Muted>You'll be the club admin. You can add courts, set booking rules and invite members next.</Muted>
+          <Muted>You’ll be the club admin. You can add courts, set booking rules and invite members next.</Muted>
           <View style={{ height: 10 }} />
           <Field label="Club name" value={clubName} onChangeText={setClubName} placeholder="Riverside Tennis Club" />
           <Button title="Create club" onPress={create} loading={busy === 'create'} />

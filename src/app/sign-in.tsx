@@ -53,7 +53,7 @@ export default function SignIn() {
         <View style={{ alignItems: 'center', marginTop: 48, marginBottom: 28 }}>
           <Text style={{ fontSize: 44 }}>🎾</Text>
           <Text style={{ fontSize: 30, fontWeight: '800', color: colors.primaryDark }}>CourtFolio</Text>
-          <Muted>Book your club's courts in seconds.</Muted>
+          <Muted>Book your club’s courts in seconds.</Muted>
         </View>
         <Card>
           {mode === 'signUp' && (

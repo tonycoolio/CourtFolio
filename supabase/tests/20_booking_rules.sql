@@ -124,4 +124,15 @@ select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a
 select test.expect_error('select delete_my_account()', 'only admin');
 reset role;
 
+-- Booking reminder preference ---------------------------------------------------
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000c', false);
+select test.ok((select reminder_minutes from profiles where id = auth.uid()) = 60, 'reminders default to 1 hour before');
+update profiles set reminder_minutes = 1440 where id = auth.uid();
+select test.ok((select reminder_minutes from profiles where id = auth.uid()) = 1440, 'member sets own reminder');
+select test.expect_error($$update profiles set reminder_minutes = 7 where id = auth.uid()$$, 'check constraint');
+update profiles set reminder_minutes = 0 where id = '00000000-0000-0000-0000-00000000000a';
+reset role;
+select test.ok((select reminder_minutes from profiles where id = '00000000-0000-0000-0000-00000000000a') = 60, 'cannot change someone else''s reminder');
+
 \echo 'ALL DATABASE TESTS PASSED'

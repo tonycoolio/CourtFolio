@@ -4,6 +4,7 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { Chip, colors, headerRightStyle, Loading, Muted, styles as ui } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { choose, confirm, notify } from '../../../lib/dialogs';
+import { syncReminders } from '../../../lib/reminders';
 import { errorMessage, supabase } from '../../../lib/supabase';
 import { addDays, dayLabel, dayRange, generateSlots, overlaps, timeInZone, ymdInZone, type Slot } from '../../../lib/time';
 import type { Booking, Club, Court, Role } from '../../../lib/types';
@@ -36,8 +37,8 @@ export default function Schedule() {
     setDay((d) => d ?? ymdInZone(new Date(), (c.data as Club).timezone));
   }, [id, me]);
 
-  const loadBookings = useCallback(async () => {
-    if (!club || !day) return;
+  const fetchBookings = useCallback(async (): Promise<Booking[] | null> => {
+    if (!club || !day) return null;
     const { from, to } = dayRange(day, club.timezone);
     const { data, error } = await supabase
       .from('bookings')
@@ -46,13 +47,28 @@ export default function Schedule() {
       .eq('status', 'confirmed')
       .lt('starts_at', to.toISOString())
       .gt('ends_at', from.toISOString());
-    if (error) return notify('Could not load bookings', errorMessage(error));
-    setBookings((data as Booking[]) ?? []);
-    setNow(new Date());
+    if (error) {
+      notify('Could not load bookings', errorMessage(error));
+      return null;
+    }
+    return (data as Booking[]) ?? [];
   }, [club, day]);
 
+  const showBookings = useCallback((rows: Booking[] | null) => {
+    if (!rows) return;
+    setBookings(rows);
+    setNow(new Date());
+  }, []);
+
+  const loadBookings = useCallback(() => fetchBookings().then(showBookings), [fetchBookings, showBookings]);
+
   useFocusEffect(useCallback(() => { loadClub(); }, [loadClub]));
-  useEffect(() => { loadBookings(); }, [loadBookings]);
+  useEffect(() => {
+    // Ignore a slow response for a day the member has already moved away from.
+    let current = true;
+    fetchBookings().then((rows) => { if (current) showBookings(rows); });
+    return () => { current = false; };
+  }, [fetchBookings, showBookings]);
 
   // Live updates: refresh when anyone in the club books or cancels.
   useEffect(() => {
@@ -87,6 +103,8 @@ export default function Schedule() {
     const { error } = await p;
     if (error) notify(failTitle, errorMessage(error));
     await loadBookings();
+    // Asks for notification permission the first time someone books on a phone.
+    if (!error) syncReminders(me, { prompt: true });
     return !error;
   }
 

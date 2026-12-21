@@ -9,6 +9,7 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - See a day-by-day grid of every court and book a free slot in two taps
 - See who has booked what, updated live as other members book
 - View and cancel upcoming bookings
+- Get a reminder notification on their phone before each booking (off, 15 min, 30 min, 1 hour, 2 hours or 1 day before; chosen on the Account screen)
 
 **Club admins**
 - Create a club and share its join code (or rotate it)
@@ -18,6 +19,13 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - Block a slot (maintenance, coaching, events) and cancel any booking
 
 **Guarantees enforced by the database** (not just the app): no double bookings (a Postgres exclusion constraint), all booking rules checked server-side, and members can only see clubs they belong to (row level security). Users can delete their account in-app, as the App Store requires.
+
+### How booking reminders work
+Reminders are local notifications scheduled on the phone, so there is no server to run and they arrive even when the phone is offline. Each time the app opens, returns to the foreground, or the member books or cancels, the phone rebuilds its reminder list from the server. This means:
+- Bookings made on the website get reminders the next time the member opens the phone app.
+- If an admin cancels someone's booking, the reminder disappears the next time that member opens the app. Until then it can still fire.
+- The website itself doesn't send reminders.
+- The app asks for notification permission the first time someone books on their phone.
 
 ## Project layout
 
@@ -82,7 +90,7 @@ You need an [Apple Developer account](https://developer.apple.com/programs/) ($9
 For App Store review, provide a demo login (a member account in a test club) and a privacy policy URL. The app collects name and email for account and booking purposes only.
 
 ## Ideas for next steps
-- Push notifications for booking reminders and member approvals (expo-notifications)
+- Server-sent push notifications (Expo push service + a scheduled Supabase function) for member approvals, and to update reminders immediately when an admin cancels a booking
 - Recurring bookings / leagues and coaching blocks spanning several slots
 - Guest bookings and payments (Stripe) for clubs that charge court fees
 - Sign in with Apple (required by Apple if you add other social logins)

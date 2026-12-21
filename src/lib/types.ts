@@ -46,3 +46,12 @@ export type Booking = {
 };
 
 export type Profile = { id: string; full_name: string; email: string | null };
+
+/** A local notification to schedule on the phone. */
+export type ScheduledReminder = {
+  identifier: string;
+  fireAt: Date;
+  title: string;
+  body: string;
+  url: string;
+};

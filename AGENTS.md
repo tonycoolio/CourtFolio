@@ -45,4 +45,5 @@ Docs: https://docs.expo.dev/eas/index.md
 - Backend is Supabase. Schema, RLS policies and all booking-write functions live in `supabase/migrations/`. Clients never insert/update `bookings` directly; they call RPCs (`book_court`, `cancel_booking`, `block_court`, ...), which enforce club rules.
 - Booking rules exist twice: server-side in `book_court()` (authoritative) and client-side in `src/lib/time.ts` `generateSlots()` (display). Change both together.
 - Run `npm run typecheck`, `npm test` and `npm run test:db` before declaring work done. Add database behaviour tests to `supabase/tests/20_booking_rules.sql`.
+- Platform-specific code uses `.native.ts` files (Metro picks them on iOS/Android): `src/lib/notifications.ts` is the web no-op, `notifications.native.ts` the real one. Keep their exports in step, and never import `expo-notifications` outside the `.native` file: parts of it throw on web.
 - `Alert` does nothing on web: use `src/lib/dialogs.ts` (`notify`, `confirm`, `choose`).
