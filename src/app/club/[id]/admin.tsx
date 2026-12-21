@@ -7,6 +7,8 @@ import { choose, confirm, notify } from '../../../lib/dialogs';
 import { errorMessage, supabase } from '../../../lib/supabase';
 import { formatPrice, parsePrice, priceInputValue } from '../../../lib/money';
 import { callPayments, openStripePage } from '../../../lib/payments';
+import { PeakHoursInput } from '../../../components/PeakHoursInput';
+import type { PeakDraft } from '../../../lib/clubSetup';
 import { describePeakPeriod, type PeakPeriod } from '../../../lib/time';
 import type { Club, Court, Membership, MemberTier, PaymentAccountStatus } from '../../../lib/types';
 
@@ -15,7 +17,6 @@ type MemberRow = Membership & { profiles: { full_name: string; email: string | n
 const SLOT_CHOICES = [30, 45, 60, 90, 120];
 const CURRENCIES = ['gbp', 'eur', 'usd', 'aud', 'cad', 'nzd'];
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
-const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const TIER_LABEL: Record<MemberTier, string> = { peak: 'Peak', off_peak: 'Off-peak' };
 
 type PeakRow = PeakPeriod & { id: string };
@@ -33,7 +34,6 @@ export default function Admin() {
   const [account, setAccount] = useState<PaymentAccountStatus | null>(null);
   const [stripeBusy, setStripeBusy] = useState(false);
   const [peakRows, setPeakRows] = useState<PeakRow[]>([]);
-  const [newPeak, setNewPeak] = useState({ days: [1, 2, 3, 4, 5], start: '17:00', end: '21:00' });
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -217,22 +217,21 @@ export default function Admin() {
   }
 
   async function approve(m: MemberRow) {
-    const pick = await choose(`Approve ${m.profiles?.full_name || 'member'}`, 'Which membership do they have?', ['Peak member', 'Off-peak member']);
-    if (pick === 0) updateMember(m, { status: 'active', tier: 'peak' });
-    if (pick === 1) updateMember(m, { status: 'active', tier: 'off_peak' });
+    // The club's default tier is offered first.
+    const tiers: MemberTier[] = club!.default_tier === 'off_peak' ? ['off_peak', 'peak'] : ['peak', 'off_peak'];
+    const pick = await choose(`Approve ${m.profiles?.full_name || 'member'}`, 'Which membership do they have?', tiers.map((t) => `${TIER_LABEL[t]} member`));
+    if (pick >= 0) updateMember(m, { status: 'active', tier: tiers[pick] });
   }
 
-  function toggleDay(day: number) {
-    setNewPeak((p) => ({ ...p, days: p.days.includes(day) ? p.days.filter((d) => d !== day) : [...p.days, day].sort() }));
+  async function setDefaultTier(tier: MemberTier) {
+    const { error } = await supabase.from('clubs').update({ default_tier: tier }).eq('id', club!.id);
+    if (error) notify('Could not save', errorMessage(error));
+    load();
   }
 
-  async function addPeak() {
-    if (newPeak.days.length === 0) return notify('Pick at least one day');
-    if (!HM.test(newPeak.start) || !HM.test(newPeak.end) || newPeak.start >= newPeak.end) {
-      return notify('Check the times', 'Use 24-hour times like 17:00 and 21:00, with the start before the end.');
-    }
+  async function addPeak(p: PeakDraft) {
     const { error } = await supabase.from('club_peak_periods').insert({
-      club_id: club!.id, days: newPeak.days, start_time: newPeak.start, end_time: newPeak.end,
+      club_id: club!.id, days: p.days, start_time: p.start, end_time: p.end,
     });
     if (error) return notify('Could not add peak hours', errorMessage(error));
     load();
@@ -387,17 +386,16 @@ export default function Admin() {
           </View>
         ))}
         <View style={{ height: 8 }} />
-        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, marginBottom: 6 }}>Add peak hours</Text>
+        <PeakHoursInput
+          existing={peakRows.map((p) => ({ days: p.days, start: p.start_time, end: p.end_time }))}
+          onAdd={addPeak}
+        />
+        <View style={{ height: 12 }} />
+        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, marginBottom: 6 }}>New members join as</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-          {DAY_NAMES.map((name, i) => (
-            <Chip key={name} label={name} selected={newPeak.days.includes(i + 1)} onPress={() => toggleDay(i + 1)} />
-          ))}
+          <Chip label="Peak members" selected={club.default_tier === 'peak'} onPress={() => setDefaultTier('peak')} />
+          <Chip label="Off-peak members" selected={club.default_tier === 'off_peak'} onPress={() => setDefaultTier('off_peak')} />
         </View>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <View style={{ flex: 1 }}><Field label="From (24h)" value={newPeak.start} onChangeText={(start) => setNewPeak((p) => ({ ...p, start }))} placeholder="17:00" /></View>
-          <View style={{ flex: 1 }}><Field label="To (24h)" value={newPeak.end} onChangeText={(end) => setNewPeak((p) => ({ ...p, end }))} placeholder="21:00" /></View>
-        </View>
-        <Button title="Add peak hours" variant="secondary" onPress={addPeak} />
       </Card>
 
       <Card>

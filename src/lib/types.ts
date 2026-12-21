@@ -16,6 +16,8 @@ export type Club = {
   cancel_cutoff_minutes: number;
   require_approval: boolean;
   currency: string;
+  /** Tier given to members who join. */
+  default_tier: MemberTier;
 };
 
 export type PaymentAccountStatus = {

@@ -18,11 +18,11 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - Club admins are members of their club too. A club can have several admins, any admin can make another member an admin, and a club always keeps at least one: the database refuses to remove or demote the last one.
 
 **Club admins**
-- Create a club and share its join code (or rotate it)
+- Set up a club in one step: name, currency, courts and their prices, peak hours, which tier new members join as, and whether they need approval. Then share its join code (or rotate it).
 - Add, close and delete courts
 - Set booking rules: opening hours, booking length (30–120 min), how far ahead members can book, max upcoming bookings per member, cancellation cutoff, and whether new members need approval
 - Approve or decline new members, choosing peak or off-peak when approving; change a member's tier; promote admins; suspend or remove members
-- Set peak hours, e.g. Mon–Fri 17:00–21:00 and Sat–Sun 08:00–13:00. With none set, everyone can book any time.
+- Set peak hours, e.g. Mon–Fri 17:00–21:00 and Sat–Sun 08:00–13:00. With none set, everyone can book any time. Choose whether new members join as peak or off-peak.
 - Block a slot (maintenance, coaching, events) and cancel any booking
 - Charge court fees: connect the club's own Stripe account, set a price per court (or leave courts free), and see payments and payouts in the Stripe dashboard
 

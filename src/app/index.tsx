@@ -9,21 +9,11 @@ import type { Club, Membership } from '../lib/types';
 
 type Row = Membership & { clubs: Pick<Club, 'id' | 'name'> };
 
-function deviceTimeZone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
 export default function Clubs() {
   const { session } = useAuth();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [code, setCode] = useState('');
-  const [clubName, setClubName] = useState('');
-  const [busy, setBusy] = useState<'join' | 'create' | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  const [busy, setBusy] = useState<'join' | null>(null);
 
   const load = useCallback(async () => {
     const { data, error } = await supabase
@@ -48,17 +38,6 @@ export default function Clubs() {
       notify('Request sent', 'A club admin needs to approve your membership before you can book.');
     }
     load();
-  }
-
-  async function create() {
-    if (clubName.trim().length < 2) return notify('Enter a club name');
-    setBusy('create');
-    const { data, error } = await supabase.rpc('create_club', { p_name: clubName.trim(), p_timezone: deviceTimeZone() });
-    setBusy(null);
-    if (error) return notify('Could not create club', errorMessage(error));
-    setClubName('');
-    setShowCreate(false);
-    router.push({ pathname: '/club/[id]/admin', params: { id: (data as Club).id } });
   }
 
   if (!rows) return <Loading />;
@@ -109,18 +88,7 @@ export default function Clubs() {
         <Button title="Join" onPress={join} loading={busy === 'join'} />
       </Card>
 
-      {showCreate ? (
-        <Card>
-          <Subtitle>Set up a new club</Subtitle>
-          <Muted>You’ll be the club admin. You can add courts, set booking rules and invite members next.</Muted>
-          <View style={{ height: 10 }} />
-          <Field label="Club name" value={clubName} onChangeText={setClubName} placeholder="Riverside Tennis Club" />
-          <Button title="Create club" onPress={create} loading={busy === 'create'} />
-          <Button title="Cancel" variant="ghost" onPress={() => setShowCreate(false)} />
-        </Card>
-      ) : (
-        <Button title="Set up a new club" variant="secondary" onPress={() => setShowCreate(true)} />
-      )}
+      <Button title="Set up a new club" variant="secondary" onPress={() => router.push('/new-club')} />
     </Screen>
   );
 }
