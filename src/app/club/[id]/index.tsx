@@ -1,0 +1,234 @@
+import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Chip, colors, headerRightStyle, Loading, Muted, styles as ui } from '../../../components/ui';
+import { useAuth } from '../../../lib/auth';
+import { choose, confirm, notify } from '../../../lib/dialogs';
+import { errorMessage, supabase } from '../../../lib/supabase';
+import { addDays, dayLabel, dayRange, generateSlots, overlaps, timeInZone, ymdInZone, type Slot } from '../../../lib/time';
+import type { Booking, Club, Court, Role } from '../../../lib/types';
+
+const CELL_W = 112;
+const TIME_W = 62;
+
+export default function Schedule() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { session } = useAuth();
+  const me = session!.user.id;
+  const [club, setClub] = useState<Club | null>(null);
+  const [role, setRole] = useState<Role>('member');
+  const [courts, setCourts] = useState<Court[]>([]);
+  const [day, setDay] = useState<string | null>(null);
+  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => new Date());
+
+  const loadClub = useCallback(async () => {
+    const [c, m, ct] = await Promise.all([
+      supabase.from('clubs').select('*').eq('id', id).single(),
+      supabase.from('club_members').select('role').eq('club_id', id).eq('user_id', me).single(),
+      supabase.from('courts').select('*').eq('club_id', id).eq('is_active', true).order('sort_order').order('name'),
+    ]);
+    if (c.error) return notify('Could not load club', errorMessage(c.error));
+    setClub(c.data as Club);
+    setRole((m.data?.role as Role) ?? 'member');
+    setCourts((ct.data as Court[]) ?? []);
+    setDay((d) => d ?? ymdInZone(new Date(), (c.data as Club).timezone));
+  }, [id, me]);
+
+  const loadBookings = useCallback(async () => {
+    if (!club || !day) return;
+    const { from, to } = dayRange(day, club.timezone);
+    const { data, error } = await supabase
+      .from('bookings')
+      .select('*, profiles(full_name)')
+      .eq('club_id', club.id)
+      .eq('status', 'confirmed')
+      .lt('starts_at', to.toISOString())
+      .gt('ends_at', from.toISOString());
+    if (error) return notify('Could not load bookings', errorMessage(error));
+    setBookings((data as Booking[]) ?? []);
+    setNow(new Date());
+  }, [club, day]);
+
+  useFocusEffect(useCallback(() => { loadClub(); }, [loadClub]));
+  useEffect(() => { loadBookings(); }, [loadBookings]);
+
+  // Live updates: refresh when anyone in the club books or cancels.
+  useEffect(() => {
+    if (!club) return;
+    const channel = supabase
+      .channel(`bookings:${club.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings', filter: `club_id=eq.${club.id}` }, () => loadBookings())
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [club, loadBookings]);
+
+  const days = useMemo(() => {
+    if (!club) return [];
+    const today = ymdInZone(new Date(), club.timezone);
+    return Array.from({ length: club.max_advance_days + 1 }, (_, i) => addDays(today, i));
+  }, [club]);
+
+  const slots = useMemo(() => (club && day ? generateSlots(day, club) : []), [club, day]);
+
+  if (!club || !day) return <Loading />;
+  const isAdmin = role === 'admin';
+
+  function bookingAt(court: Court, slot: Slot) {
+    return bookings.find((b) => b.court_id === court.id && overlaps(new Date(b.starts_at), new Date(b.ends_at), slot.start, slot.end));
+  }
+
+  function describe(court: Court, slot: Slot) {
+    return `${court.name}, ${dayLabel(day!)} ${slot.label}–${timeInZone(slot.end, club!.timezone)}`;
+  }
+
+  async function run<T>(p: PromiseLike<{ error: unknown; data: T }>, failTitle: string) {
+    const { error } = await p;
+    if (error) notify(failTitle, errorMessage(error));
+    await loadBookings();
+    return !error;
+  }
+
+  async function onCell(court: Court, slot: Slot) {
+    const b = bookingAt(court, slot);
+    const past = slot.end <= now;
+    if (!b) {
+      if (past || slot.start < now) return;
+      if (isAdmin) {
+        const pick = await choose('Free slot', describe(court, slot), ['Book for me', 'Block this slot']);
+        if (pick === 0) await run(supabase.rpc('book_court', { p_court: court.id, p_starts_at: slot.start.toISOString() }), 'Could not book');
+        if (pick === 1) await run(supabase.rpc('block_court', {
+          p_court: court.id, p_starts_at: slot.start.toISOString(), p_ends_at: slot.end.toISOString(), p_note: 'Unavailable',
+        }), 'Could not block');
+        return;
+      }
+      if (await confirm('Book this court?', describe(court, slot), 'Book')) {
+        await run(supabase.rpc('book_court', { p_court: court.id, p_starts_at: slot.start.toISOString() }), 'Could not book');
+      }
+      return;
+    }
+    const who = b.kind === 'block' ? `Blocked: ${b.note || 'unavailable'}` : b.user_id === me ? 'Your booking' : `Booked by ${b.profiles?.full_name || 'a member'}`;
+    if (past) return notify(who, describe(court, slot));
+    if (b.user_id === me || isAdmin) {
+      const ok = await confirm(who, `${describe(court, slot)}\n\nCancel this ${b.kind === 'block' ? 'block' : 'booking'}?`, 'Cancel booking', true);
+      if (ok) await run(supabase.rpc('cancel_booking', { p_booking: b.id }), 'Could not cancel');
+      return;
+    }
+    notify(who, describe(court, slot));
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <Stack.Screen
+        options={{
+          title: club.name,
+          headerRight: () => (
+            <View style={headerRightStyle}>
+              <Pressable hitSlop={8} onPress={() => router.push({ pathname: '/club/[id]/my-bookings', params: { id: club.id } })}>
+                <Text style={s.headerLink}>Mine</Text>
+              </Pressable>
+              {isAdmin && (
+                <Pressable hitSlop={8} onPress={() => router.push({ pathname: '/club/[id]/admin', params: { id: club.id } })}>
+                  <Text style={s.headerLink}>Manage</Text>
+                </Pressable>
+              )}
+            </View>
+          ),
+        }}
+      />
+      <View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ padding: 12, paddingBottom: 4 }}>
+          {days.map((d, i) => (
+            <Chip key={d} label={i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : dayLabel(d)} selected={d === day} onPress={() => setDay(d)} />
+          ))}
+        </ScrollView>
+        <View style={s.legend}>
+          <Legend color={colors.card} label="Free" border />
+          <Legend color={colors.mine} label="Yours" />
+          <Legend color={colors.taken} label="Booked" />
+          <Legend color={colors.blocked} label="Blocked" />
+        </View>
+      </View>
+
+      {courts.length === 0 ? (
+        <View style={ui.center}>
+          <Muted>{isAdmin ? 'Add your courts in Manage to start taking bookings.' : 'This club has no courts set up yet.'}</Muted>
+        </View>
+      ) : (
+        <ScrollView
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await loadBookings(); setRefreshing(false); }} />}
+          contentContainerStyle={{ paddingBottom: 40 }}
+        >
+          <ScrollView horizontal contentContainerStyle={{ paddingHorizontal: 12, flexGrow: 1, justifyContent: 'center' }}>
+            <View>
+              <View style={s.row}>
+                <View style={{ width: TIME_W }} />
+                {courts.map((c) => (
+                  <View key={c.id} style={[s.courtHead, { width: CELL_W }]}>
+                    <Text style={s.courtName} numberOfLines={1}>{c.name}</Text>
+                    {!!c.surface && <Text style={s.courtSurface} numberOfLines={1}>{c.surface}</Text>}
+                  </View>
+                ))}
+              </View>
+              {slots.map((slot) => (
+                <View key={slot.label} style={s.row}>
+                  <Text style={[s.time, { width: TIME_W }]}>{slot.label}</Text>
+                  {courts.map((court) => {
+                    const b = bookingAt(court, slot);
+                    const past = slot.start < now;
+                    const mine = b?.user_id === me && b.kind === 'member';
+                    const bg = !b ? colors.card : b.kind === 'block' ? colors.blocked : mine ? colors.mine : colors.taken;
+                    const text = !b ? (past ? '' : 'Book') : b.kind === 'block' ? (b.note || 'Blocked') : mine ? 'You' : (b.profiles?.full_name || 'Booked');
+                    return (
+                      <Pressable
+                        key={court.id}
+                        onPress={() => onCell(court, slot)}
+                        accessibilityLabel={`${court.name} ${slot.label}: ${b ? text : past ? 'past' : 'free'}`}
+                        style={({ pressed }) => [
+                          s.cell, { width: CELL_W - 6, backgroundColor: bg },
+                          !b && !past && s.cellFree, past && { opacity: 0.45 }, pressed && { opacity: 0.7 },
+                        ]}
+                      >
+                        <Text numberOfLines={1} style={[s.cellText, mine && { color: '#fff' }, !b && { color: colors.primary }]}>{text}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+          <View style={{ padding: 16, alignItems: 'center' }}>
+            <Muted>
+              {club.slot_minutes}-minute slots · up to {club.max_active_bookings} upcoming booking{club.max_active_bookings === 1 ? '' : 's'} · cancel at least {club.cancel_cutoff_minutes} min before
+            </Muted>
+          </View>
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+function Legend({ color, label, border }: { color: string; label: string; border?: boolean }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 14 }}>
+      <View style={{ width: 14, height: 14, borderRadius: 4, backgroundColor: color, marginRight: 5, borderWidth: border ? 1 : 0, borderColor: colors.primary }} />
+      <Text style={{ fontSize: 12, color: colors.muted }}>{label}</Text>
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  headerLink: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  legend: { flexDirection: 'row', paddingHorizontal: 14, paddingBottom: 10, flexWrap: 'wrap' },
+  row: { flexDirection: 'row', alignItems: 'center' },
+  courtHead: { paddingVertical: 8, alignItems: 'center' },
+  courtName: { fontWeight: '700', color: colors.text, fontSize: 14 },
+  courtSurface: { fontSize: 11, color: colors.muted },
+  time: { fontSize: 13, color: colors.muted, fontVariant: ['tabular-nums'] },
+  cell: {
+    height: 44, margin: 3, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
+  },
+  cellFree: { borderWidth: 1, borderColor: colors.primarySoft },
+  cellText: { fontSize: 13, fontWeight: '600', color: colors.text },
+});
