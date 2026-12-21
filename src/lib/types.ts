@@ -13,6 +13,13 @@ export type Club = {
   max_active_bookings: number;
   cancel_cutoff_minutes: number;
   require_approval: boolean;
+  currency: string;
+};
+
+export type PaymentAccountStatus = {
+  club_id: string;
+  charges_enabled: boolean;
+  details_submitted: boolean;
 };
 
 export type Membership = {
@@ -30,6 +37,8 @@ export type Court = {
   surface: string;
   is_active: boolean;
   sort_order: number;
+  /** Per booking slot, in minor units (pence/cents). 0 = free. */
+  price_cents: number;
 };
 
 export type Booking = {
@@ -38,10 +47,15 @@ export type Booking = {
   court_id: string;
   user_id: string | null;
   kind: 'member' | 'block';
-  status: 'confirmed' | 'cancelled';
+  status: 'confirmed' | 'cancelled' | 'pending_payment' | 'expired';
   starts_at: string;
   ends_at: string;
   note: string;
+  price_cents: number;
+  currency: string | null;
+  hold_expires_at: string | null;
+  paid_at: string | null;
+  refund_status: 'requested' | 'refunded' | 'failed' | null;
   profiles?: { full_name: string } | null;
 };
 

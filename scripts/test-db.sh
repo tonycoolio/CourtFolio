@@ -17,4 +17,4 @@ PSQL=(psql -h /tmp -p "$PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 -q -o /
 "${PSQL[@]}" -f supabase/tests/00_supabase_stub.sql
 for f in supabase/migrations/*.sql; do "${PSQL[@]}" -f "$f"; done
 "${PSQL[@]}" -f supabase/tests/10_grants_stub.sql
-"${PSQL[@]}" -f supabase/tests/20_booking_rules.sql
+for f in supabase/tests/[2-9]*.sql; do "${PSQL[@]}" -f "$f"; done

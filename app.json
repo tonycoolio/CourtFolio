@@ -30,7 +30,8 @@
     },
     "plugins": [
       "expo-router",
-      "expo-notifications"
+      "expo-notifications",
+      "expo-web-browser"
     ],
     "scheme": "courtfolio",
     "experiments": {

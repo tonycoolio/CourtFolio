@@ -4,6 +4,8 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { Chip, colors, headerRightStyle, Loading, Muted, styles as ui } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { choose, confirm, notify } from '../../../lib/dialogs';
+import { formatPrice } from '../../../lib/money';
+import { issueRefund, payForBooking, refreshAfterPayment } from '../../../lib/payments';
 import { syncReminders } from '../../../lib/reminders';
 import { errorMessage, supabase } from '../../../lib/supabase';
 import { addDays, dayLabel, dayRange, generateSlots, overlaps, timeInZone, ymdInZone, type Slot } from '../../../lib/time';
@@ -44,7 +46,7 @@ export default function Schedule() {
       .from('bookings')
       .select('*, profiles(full_name)')
       .eq('club_id', club.id)
-      .eq('status', 'confirmed')
+      .in('status', ['confirmed', 'pending_payment'])
       .lt('starts_at', to.toISOString())
       .gt('ends_at', from.toISOString());
     if (error) {
@@ -92,20 +94,61 @@ export default function Schedule() {
   const isAdmin = role === 'admin';
 
   function bookingAt(court: Court, slot: Slot) {
-    return bookings.find((b) => b.court_id === court.id && overlaps(new Date(b.starts_at), new Date(b.ends_at), slot.start, slot.end));
+    return bookings.find((b) => b.court_id === court.id
+      && !(b.status === 'pending_payment' && b.hold_expires_at && new Date(b.hold_expires_at) <= now) // lapsed hold
+      && overlaps(new Date(b.starts_at), new Date(b.ends_at), slot.start, slot.end));
   }
 
   function describe(court: Court, slot: Slot) {
     return `${court.name}, ${dayLabel(day!)} ${slot.label}–${timeInZone(slot.end, club!.timezone)}`;
   }
 
+  const price = (court: Court) => formatPrice(court.price_cents, club!.currency);
+
   async function run<T>(p: PromiseLike<{ error: unknown; data: T }>, failTitle: string) {
     const { error } = await p;
     if (error) notify(failTitle, errorMessage(error));
     await loadBookings();
-    // Asks for notification permission the first time someone books on a phone.
-    if (!error) syncReminders(me, { prompt: true });
     return !error;
+  }
+
+  async function pay(bookingId: string) {
+    try {
+      await payForBooking(bookingId);
+    } catch (e) {
+      notify('Could not open payment', `${errorMessage(e)}\n\nYour slot is held for 35 minutes. You can pay from My bookings.`);
+    }
+    await refreshAfterPayment(loadBookings);
+    syncReminders(me, { prompt: true });
+  }
+
+  async function book(court: Court, slot: Slot, alreadyConfirmed: boolean) {
+    const priced = court.price_cents > 0;
+    if (!alreadyConfirmed) {
+      const ok = priced
+        ? await confirm(`Book for ${price(court)}?`, `${describe(court, slot)}\n\nYou’ll pay by card next. The slot is held for you for 35 minutes.`, 'Book and pay')
+        : await confirm('Book this court?', describe(court, slot), 'Book');
+      if (!ok) return;
+    }
+    const { data, error } = await supabase.rpc('book_court', { p_court: court.id, p_starts_at: slot.start.toISOString() });
+    await loadBookings();
+    if (error) return notify('Could not book', errorMessage(error));
+    if ((data as Booking).status === 'pending_payment') await pay((data as Booking).id);
+    // Asks for notification permission the first time someone books on a phone.
+    else syncReminders(me, { prompt: true });
+  }
+
+  async function cancel(b: Booking, title: string, court: Court, slot: Slot) {
+    const refund = b.paid_at && b.currency ? `\n\nThe ${formatPrice(b.price_cents, b.currency)} paid will be refunded in full.` : '';
+    const what = b.kind === 'block' ? 'block' : b.status === 'pending_payment' ? 'unpaid booking' : 'booking';
+    if (!(await confirm(title, `${describe(court, slot)}\n\nCancel this ${what}?${refund}`, 'Cancel booking', true))) return;
+    const { data, error } = await supabase.rpc('cancel_booking', { p_booking: b.id });
+    if (error) notify('Could not cancel', errorMessage(error));
+    else {
+      if ((data as Booking).refund_status === 'requested') issueRefund(b.id);
+      syncReminders(me);
+    }
+    await loadBookings();
   }
 
   async function onCell(court: Court, slot: Slot) {
@@ -114,25 +157,28 @@ export default function Schedule() {
     if (!b) {
       if (past || slot.start < now) return;
       if (isAdmin) {
-        const pick = await choose('Free slot', describe(court, slot), ['Book for me', 'Block this slot']);
-        if (pick === 0) await run(supabase.rpc('book_court', { p_court: court.id, p_starts_at: slot.start.toISOString() }), 'Could not book');
+        const bookLabel = court.price_cents > 0 ? `Book for me (${price(court)})` : 'Book for me';
+        const pick = await choose('Free slot', describe(court, slot), [bookLabel, 'Block this slot']);
+        if (pick === 0) await book(court, slot, true);
         if (pick === 1) await run(supabase.rpc('block_court', {
           p_court: court.id, p_starts_at: slot.start.toISOString(), p_ends_at: slot.end.toISOString(), p_note: 'Unavailable',
         }), 'Could not block');
         return;
       }
-      if (await confirm('Book this court?', describe(court, slot), 'Book')) {
-        await run(supabase.rpc('book_court', { p_court: court.id, p_starts_at: slot.start.toISOString() }), 'Could not book');
-      }
+      return book(court, slot, false);
+    }
+    const mine = b.user_id === me && b.kind === 'member';
+    if (mine && b.status === 'pending_payment') {
+      const pick = await choose('Awaiting payment', `${describe(court, slot)}\n\nPay ${formatPrice(b.price_cents, b.currency ?? club!.currency)} to confirm this booking.`, ['Pay now', 'Cancel booking']);
+      if (pick === 0) await pay(b.id);
+      if (pick === 1) await cancel(b, 'Your unpaid booking', court, slot);
       return;
     }
-    const who = b.kind === 'block' ? `Blocked: ${b.note || 'unavailable'}` : b.user_id === me ? 'Your booking' : `Booked by ${b.profiles?.full_name || 'a member'}`;
+    const who = b.kind === 'block' ? `Blocked: ${b.note || 'unavailable'}`
+      : mine ? 'Your booking'
+      : `${b.status === 'pending_payment' ? 'Held for' : 'Booked by'} ${b.profiles?.full_name || 'a member'}`;
     if (past) return notify(who, describe(court, slot));
-    if (b.user_id === me || isAdmin) {
-      const ok = await confirm(who, `${describe(court, slot)}\n\nCancel this ${b.kind === 'block' ? 'block' : 'booking'}?`, 'Cancel booking', true);
-      if (ok) await run(supabase.rpc('cancel_booking', { p_booking: b.id }), 'Could not cancel');
-      return;
-    }
+    if (mine || isAdmin) return cancel(b, who, court, slot);
     notify(who, describe(court, slot));
   }
 
@@ -166,6 +212,7 @@ export default function Schedule() {
           <Legend color={colors.mine} label="Yours" />
           <Legend color={colors.taken} label="Booked" />
           <Legend color={colors.blocked} label="Blocked" />
+          {courts.some((c) => c.price_cents > 0) && <Legend color={colors.unpaid} label="Unpaid" />}
         </View>
       </View>
 
@@ -196,8 +243,10 @@ export default function Schedule() {
                     const b = bookingAt(court, slot);
                     const past = slot.start < now;
                     const mine = b?.user_id === me && b.kind === 'member';
-                    const bg = !b ? colors.card : b.kind === 'block' ? colors.blocked : mine ? colors.mine : colors.taken;
-                    const text = !b ? (past ? '' : 'Book') : b.kind === 'block' ? (b.note || 'Blocked') : mine ? 'You' : (b.profiles?.full_name || 'Booked');
+                    const unpaid = mine && b?.status === 'pending_payment';
+                    const bg = !b ? colors.card : b.kind === 'block' ? colors.blocked : unpaid ? colors.unpaid : mine ? colors.mine : colors.taken;
+                    const text = !b ? (past ? '' : court.price_cents > 0 ? price(court) : 'Book')
+                      : b.kind === 'block' ? (b.note || 'Blocked') : unpaid ? 'Pay' : mine ? 'You' : (b.profiles?.full_name || 'Booked');
                     return (
                       <Pressable
                         key={court.id}
@@ -208,7 +257,7 @@ export default function Schedule() {
                           !b && !past && s.cellFree, past && { opacity: 0.45 }, pressed && { opacity: 0.7 },
                         ]}
                       >
-                        <Text numberOfLines={1} style={[s.cellText, mine && { color: '#fff' }, !b && { color: colors.primary }]}>{text}</Text>
+                        <Text numberOfLines={1} style={[s.cellText, mine && !unpaid && { color: '#fff' }, !b && { color: colors.primary }]}>{text}</Text>
                       </Pressable>
                     );
                   })}

@@ -1,15 +1,18 @@
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Platform, Share, Text, View } from 'react-native';
-import { Badge, Button, Card, Chip, colors, Field, Loading, Muted, Screen, Subtitle, ToggleRow } from '../../../components/ui';
+import { Platform, Share, Text, TextInput, View } from 'react-native';
+import { Badge, Button, Card, Chip, colors, Field, Loading, Muted, Screen, styles, Subtitle, ToggleRow } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { choose, confirm, notify } from '../../../lib/dialogs';
 import { errorMessage, supabase } from '../../../lib/supabase';
-import type { Club, Court, Membership } from '../../../lib/types';
+import { formatPrice, parsePrice, priceInputValue } from '../../../lib/money';
+import { callPayments, openStripePage } from '../../../lib/payments';
+import type { Club, Court, Membership, PaymentAccountStatus } from '../../../lib/types';
 
 type MemberRow = Membership & { profiles: { full_name: string; email: string | null } | null };
 
 const SLOT_CHOICES = [30, 45, 60, 90, 120];
+const CURRENCIES = ['gbp', 'eur', 'usd', 'aud', 'cad', 'nzd'];
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export default function Admin() {
@@ -20,14 +23,18 @@ export default function Admin() {
   const [form, setForm] = useState<Record<string, string | boolean | number>>({});
   const [courts, setCourts] = useState<Court[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
-  const [newCourt, setNewCourt] = useState({ name: '', surface: '' });
+  const [newCourt, setNewCourt] = useState({ name: '', surface: '', price: '' });
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [account, setAccount] = useState<PaymentAccountStatus | null>(null);
+  const [stripeBusy, setStripeBusy] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    const [c, ct, m] = await Promise.all([
+    const [c, ct, m, pa] = await Promise.all([
       supabase.from('clubs').select('*').eq('id', id).single(),
       supabase.from('courts').select('*').eq('club_id', id).order('sort_order').order('name'),
       supabase.from('club_members').select('*, profiles(full_name, email)').eq('club_id', id).order('created_at'),
+      supabase.from('club_payment_accounts').select('club_id, charges_enabled, details_submitted').eq('club_id', id).maybeSingle(),
     ]);
     if (c.error) return notify('Could not load club', errorMessage(c.error));
     const cl = c.data as Club;
@@ -42,11 +49,31 @@ export default function Admin() {
       cancel_cutoff_minutes: String(cl.cancel_cutoff_minutes),
       require_approval: cl.require_approval,
     });
-    setCourts((ct.data as Court[]) ?? []);
+    const courtRows = (ct.data as Court[]) ?? [];
+    setCourts(courtRows);
+    setPrices(Object.fromEntries(courtRows.map((x) => [x.id, priceInputValue(x.price_cents, cl.currency)])));
     setMembers((m.data as MemberRow[]) ?? []);
+    setAccount((pa.data as PaymentAccountStatus | null) ?? null);
+    return pa.data as PaymentAccountStatus | null;
   }, [id]);
 
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  // On opening (and on returning from Stripe): refresh the club's Stripe status if setup is
+  // unfinished, and retry any refunds that didn't go through first time.
+  const syncStripe = useCallback(async () => {
+    const pa = await load();
+    if (!pa) return;
+    if (!pa.charges_enabled) {
+      try {
+        await callPayments({ action: 'account', club_id: id });
+        await load();
+      } catch (e) {
+        console.warn('Could not refresh Stripe status', e);
+      }
+    }
+    callPayments({ action: 'refund-club', club_id: id }).catch((e) => console.warn('Refund retry failed', e));
+  }, [id, load]);
+
+  useFocusEffect(useCallback(() => { syncStripe(); }, [syncStripe]));
 
   if (!club) return <Loading />;
 
@@ -91,11 +118,49 @@ export default function Admin() {
 
   async function addCourt() {
     if (!newCourt.name.trim()) return notify('Give the court a name');
+    const price = parsePrice(newCourt.price, club!.currency);
+    if (price === null) return notify('Check the price', 'Enter an amount like 12 or 12.50, or leave it empty for free.');
     const { error } = await supabase.from('courts').insert({
       club_id: club!.id, name: newCourt.name.trim(), surface: newCourt.surface.trim(), sort_order: courts.length + 1,
+      price_cents: price,
     });
     if (error) return notify('Could not add court', errorMessage(error));
-    setNewCourt({ name: '', surface: '' });
+    setNewCourt({ name: '', surface: '', price: '' });
+    load();
+  }
+
+  const changedPrices = courts.filter((c) => prices[c.id] !== priceInputValue(c.price_cents, club.currency));
+
+  async function savePrices() {
+    for (const c of changedPrices) {
+      const price = parsePrice(prices[c.id] ?? '', club!.currency);
+      if (price === null) return notify('Check the price', `${c.name}: enter an amount like 12 or 12.50, or leave it empty for free.`);
+      const { error } = await supabase.from('courts').update({ price_cents: price }).eq('id', c.id);
+      if (error) return notify('Could not save prices', errorMessage(error));
+    }
+    notify('Prices saved', 'New prices apply to bookings made from now on.');
+    load();
+  }
+
+  async function stripe(action: 'connect' | 'dashboard') {
+    setStripeBusy(true);
+    try {
+      const { url } = await callPayments<{ url: string }>({ action, club_id: club!.id });
+      await openStripePage(url);
+      await syncStripe();
+    } catch (e) {
+      notify('Stripe', errorMessage(e));
+    } finally {
+      setStripeBusy(false);
+    }
+  }
+
+  async function setCurrency(currency: string) {
+    if (currency === club!.currency) return;
+    const ok = await confirm('Change currency?', `Court prices will be charged in ${currency.toUpperCase()}. Existing bookings keep the price they were made at.`, 'Change');
+    if (!ok) return;
+    const { error } = await supabase.from('clubs').update({ currency }).eq('id', club!.id);
+    if (error) notify('Could not change currency', errorMessage(error));
     load();
   }
 
@@ -175,7 +240,39 @@ export default function Admin() {
       )}
 
       <Card>
+        <Subtitle>Payments</Subtitle>
+        {!account && (
+          <Muted>To charge court fees, connect your club’s Stripe account. Members pay by card when they book and the money goes straight to your club.</Muted>
+        )}
+        {account && !account.charges_enabled && (
+          <Muted>Stripe setup isn’t finished yet. Members can’t book priced courts until it is.</Muted>
+        )}
+        {account?.charges_enabled && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Badge label="Taking payments" tone="good" />
+            <Muted>Payouts and refunds are in your Stripe dashboard.</Muted>
+          </View>
+        )}
+        <View style={{ height: 8 }} />
+        {account?.charges_enabled ? (
+          <Button title="Open Stripe dashboard" variant="secondary" onPress={() => stripe('dashboard')} loading={stripeBusy} />
+        ) : (
+          <Button title={account ? 'Continue Stripe setup' : 'Connect Stripe'} onPress={() => stripe('connect')} loading={stripeBusy} />
+        )}
+        <View style={{ height: 10 }} />
+        <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, marginBottom: 6 }}>Currency</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+          {(CURRENCIES.includes(club.currency) ? CURRENCIES : [...CURRENCIES, club.currency]).map((cur) => (
+            <Chip key={cur} label={cur.toUpperCase()} selected={club.currency === cur} onPress={() => setCurrency(cur)} />
+          ))}
+        </View>
+      </Card>
+
+      <Card>
         <Subtitle>Courts</Subtitle>
+        {courts.some((c) => c.price_cents > 0) && !account?.charges_enabled && (
+          <Muted>Some courts have a price, so members can’t book them until Stripe is set up.</Muted>
+        )}
         {courts.length === 0 && <Muted>No courts yet. Add your first court below.</Muted>}
         {courts.map((c) => (
           <View key={c.id} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}>
@@ -184,6 +281,15 @@ export default function Admin() {
               {!!c.surface && <Muted>{c.surface}</Muted>}
             </View>
             {!c.is_active && <Badge label="Closed" tone="warn" />}
+            <TextInput
+              accessibilityLabel={`${c.name} price`}
+              value={prices[c.id] ?? ''}
+              onChangeText={(v) => setPrices((p) => ({ ...p, [c.id]: v }))}
+              placeholder="Free"
+              placeholderTextColor={colors.muted}
+              keyboardType="decimal-pad"
+              style={[styles.input, { width: 88, paddingVertical: 6, textAlign: 'right' }]}
+            />
             <Button small variant="ghost" title="Edit" onPress={() => courtAction(c)} />
           </View>
         ))}
@@ -192,7 +298,17 @@ export default function Admin() {
           <View style={{ flex: 1 }}><Field label="New court" placeholder="Court 3" value={newCourt.name} onChangeText={(name) => setNewCourt((n) => ({ ...n, name }))} /></View>
           <View style={{ flex: 1 }}><Field label="Surface (optional)" placeholder="Hard / Clay / Grass" value={newCourt.surface} onChangeText={(surface) => setNewCourt((n) => ({ ...n, surface }))} /></View>
         </View>
+        <Field
+          label={`Price per booking in ${club.currency.toUpperCase()} (empty = free)`} placeholder="Free" keyboardType="decimal-pad"
+          value={newCourt.price} onChangeText={(price) => setNewCourt((n) => ({ ...n, price }))}
+        />
         <Button title="Add court" variant="secondary" onPress={addCourt} />
+        {changedPrices.length > 0 && (
+          <Button title={`Save ${changedPrices.length === 1 ? 'price' : 'prices'}`} onPress={savePrices} />
+        )}
+        {courts.some((c) => c.price_cents > 0) && (
+          <Muted>Prices are per {club.slot_minutes}-minute booking, e.g. {formatPrice(courts.find((c) => c.price_cents > 0)!.price_cents, club.currency)}.</Muted>
+        )}
       </Card>
 
       <Card>

@@ -9,6 +9,7 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - See a day-by-day grid of every court and book a free slot in two taps
 - See who has booked what, updated live as other members book
 - View and cancel upcoming bookings
+- Pay court fees by card when they book (Stripe Checkout, which supports Apple Pay); get refunded automatically when they cancel
 - Get a reminder notification on their phone before each booking (off, 15 min, 30 min, 1 hour, 2 hours or 1 day before; chosen on the Account screen)
 
 **Club admins**
@@ -17,8 +18,16 @@ Court booking for clubs. Members book courts from an iPhone app or the web; club
 - Set booking rules: opening hours, booking length (30–120 min), how far ahead members can book, max upcoming bookings per member, cancellation cutoff, and whether new members need approval
 - Approve or decline new members; promote admins; suspend or remove members
 - Block a slot (maintenance, coaching, events) and cancel any booking
+- Charge court fees: connect the club's own Stripe account, set a price per court (or leave courts free), and see payments and payouts in the Stripe dashboard
 
 **Guarantees enforced by the database** (not just the app): no double bookings (a Postgres exclusion constraint), all booking rules checked server-side, and members can only see clubs they belong to (row level security). Users can delete their account in-app, as the App Store requires.
+
+### How court fees work
+- Each club connects **its own** Stripe account from Manage club → Payments, so the money goes straight to the club. The app's operator can optionally keep a percentage (`PLATFORM_FEE_PERCENT`, default 0).
+- Booking a priced court holds the slot for 35 minutes while the member pays on Stripe's checkout page. Unpaid holds lapse on their own and the slot frees up.
+- Stripe tells the server when a payment succeeds (a webhook), which confirms the booking. If a payment arrives after the hold lapsed and someone else took the slot, it is refunded automatically.
+- Cancelling a paid booking (by the member before the cutoff, or by an admin at any time) refunds it in full. Refunds that fail to go through are retried when an admin opens Manage club.
+- Apple allows card payments outside in-app purchase for real-world services like court hire (App Store guideline 3.1.5(a)), so no Apple cut applies.
 
 ### How booking reminders work
 Reminders are local notifications scheduled on the phone, so there is no server to run and they arrive even when the phone is offline. Each time the app opens, returns to the foreground, or the member books or cancels, the phone rebuilds its reminder list from the server. This means:
@@ -37,7 +46,9 @@ src/app/                 Screens (Expo Router: each file is a route)
   club/[id]/index.tsx    Booking grid
   club/[id]/my-bookings.tsx
   club/[id]/admin.tsx    Club management
-src/lib/                 Supabase client, auth, time-zone + slot logic
+src/app/payment-complete.tsx  Where Stripe sends people back to
+src/lib/                 Supabase client, auth, time-zone + slot logic, payments, reminders
+supabase/functions/      Server code that talks to Stripe (payments, stripe-webhook)
 supabase/migrations/     Database schema, security policies and booking functions
 supabase/tests/          Database tests (run against plain Postgres)
 ```
@@ -60,7 +71,7 @@ Checks:
 ```bash
 npm run typecheck
 npm test                    # time-zone and slot logic
-npm run test:db             # booking rules + security, needs Postgres 15+ server binaries
+npm run test:db             # booking rules, payments + security, needs Postgres 15+ server binaries
 ```
 
 ## Go live
@@ -71,13 +82,20 @@ npm run test:db             # booking rules + security, needs Postgres 15+ serve
 3. In **Authentication → URL configuration**, set the Site URL to your web address and add `courtfolio://` as a redirect URL.
 4. Put the project URL and anon key in `.env` (and in your web host's / EAS environment variables).
 
-### 2. Web app
+### 2. Payments (Stripe), if you charge court fees
+1. Create a Stripe account and turn on **Connect** (Express accounts) in the dashboard.
+2. Copy `supabase/functions/.env.example` to `supabase/functions/.env` and fill in your secret key, your web app's address (`SITE_URL`) and, after step 4, the webhook secret.
+3. Deploy the functions: `npx supabase functions deploy payments` and `npx supabase functions deploy stripe-webhook --no-verify-jwt`, then `npx supabase secrets set --env-file supabase/functions/.env`.
+4. In Stripe → Developers → Webhooks, add `https://<project-ref>.supabase.co/functions/v1/stripe-webhook`, listening to `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and, for connected accounts, `account.updated`. Put its signing secret in `STRIPE_WEBHOOK_SECRET` and run the `secrets set` command again.
+5. Try it with Stripe's test keys and card `4242 4242 4242 4242` first, then switch to live keys.
+
+### 3. Web app
 ```bash
 npm run build:web           # outputs a static site in dist/
 ```
 Deploy `dist/` to any static host (Vercel, Netlify, Cloudflare Pages, EAS Hosting) with "rewrite all routes to index.html" enabled.
 
-### 3. iPhone app (App Store)
+### 4. iPhone app (App Store)
 You need an [Apple Developer account](https://developer.apple.com/programs/) ($99/year). No Mac is required — Expo's EAS service builds and signs in the cloud.
 
 1. Change `ios.bundleIdentifier` in `app.json` from `com.courtfolio.app` to an identifier you own (e.g. `com.yourclub.courtfolio`).
@@ -92,6 +110,6 @@ For App Store review, provide a demo login (a member account in a test club) and
 ## Ideas for next steps
 - Server-sent push notifications (Expo push service + a scheduled Supabase function) for member approvals, and to update reminders immediately when an admin cancels a booking
 - Recurring bookings / leagues and coaching blocks spanning several slots
-- Guest bookings and payments (Stripe) for clubs that charge court fees
+- Peak/off-peak pricing and guest fees
 - Sign in with Apple (required by Apple if you add other social logins)
 - Waitlist for full slots; peak/off-peak rules

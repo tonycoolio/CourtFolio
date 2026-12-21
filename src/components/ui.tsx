@@ -19,6 +19,7 @@ export const colors = {
   taken: '#ECEFF1',
   blocked: '#FFF3E0',
   mine: '#1F7A4D',
+  unpaid: '#FFD54F',
 };
 
 export function Screen({ children, scroll = true }: { children: ReactNode; scroll?: boolean }) {

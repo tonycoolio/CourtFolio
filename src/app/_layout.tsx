@@ -37,6 +37,7 @@ function RootStack() {
         <Stack.Screen name="club/[id]/my-bookings" options={{ title: 'My bookings' }} />
         <Stack.Screen name="club/[id]/admin" options={{ title: 'Manage club' }} />
       </Stack.Protected>
+      <Stack.Screen name="payment-complete" options={{ title: 'CourtFolio', headerBackVisible: false }} />
       <Stack.Protected guard={!signedIn} redirectTo="index">
         <Stack.Screen name="sign-in" options={{ headerShown: false }} />
       </Stack.Protected>
